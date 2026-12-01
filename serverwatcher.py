@@ -64,7 +64,7 @@ from models import (
     PlayerPersonaEnrichmentState,
 )
 
-BOT_VERSION = "v3.2.3"
+BOT_VERSION = "v3.2.4"
 GITHUB_REPOSITORY = "mauirixxx/BF4-Server-Status"
 VERSION_CHECK_INTERVAL_SECONDS = 24 * 60 * 60
 AAA_GUID = "28773abe-e620-4d36-9512-c6f4b128f0ad"
@@ -1344,6 +1344,69 @@ def bflist_team_rosters(bflist_server: dict, snapshot: dict):
             row["kdr"] = row["kills"] / row["deaths"] if row["deaths"] else float(row["kills"])
         result.append({"team_id": team_id, "faction": factions.get(team_id), "rows": rows})
     return result
+
+
+
+def bflist_special_roles(bflist_server: dict) -> dict[str, list[str]]:
+    """Extract only explicitly identified spectators and commanders from BFLIST."""
+    result = {"spectators": [], "commanders": []}
+    seen = {key: set() for key in result}
+    for player in bflist_server.get("players", []):
+        if not isinstance(player, dict):
+            continue
+        role = as_int(player.get("type"))
+        label = str(player.get("typeLabel") or "").strip().casefold()
+        if role == 1 or (role is None and label == "spectator"):
+            key = "spectators"
+        elif role == 2 or (role is None and label == "commander"):
+            key = "commanders"
+        else:
+            continue
+        name = player_display_name(player)
+        normalized = normalize_player_name(name)
+        if not normalized or name == "Unknown" or normalized in seen[key]:
+            continue
+        seen[key].add(normalized)
+        result[key].append(name)
+    for names in result.values():
+        names.sort(key=str.casefold)
+    return result
+
+
+def append_special_roles(chunks: list[str], roles: dict[str, list[str]] | None) -> list[str]:
+    """Add PC special roles below teams while respecting Discord message limits."""
+    if not roles:
+        return chunks
+    extras = []
+    for key, label in (("spectators", "SPECTATORS"), ("commanders", "COMMANDERS")):
+        names = list(roles.get(key) or [])
+        if names:
+            # Escape code fences and line breaks in external display names.
+            safe = [re.sub(r"[\r\n]+", " ", str(n)).replace("`", "'")[:80] for n in names]
+            extras.append(f"{label} ({len(safe)})\n" + "\n".join(f"{i:02d}. {name}" for i, name in enumerate(safe, 1)))
+    if not extras:
+        return chunks
+    section = "\n\n".join(extras)
+    # Reuse the existing trailing code block where the entire addition fits;
+    # otherwise send a separate compact, correctly fenced message.
+    rendered = list(chunks)
+    if rendered and rendered[-1].endswith("\n```"):
+        candidate = rendered[-1][:-4] + "\n\n" + section + "\n```"
+        if len(candidate) <= 1900:
+            rendered[-1] = candidate
+            return rendered
+    prefix = "👁️ **BF4 Spectators / Commanders**\n```text\n"
+    current = []
+    for line in section.splitlines():
+        candidate = prefix + "\n".join(current + [line]) + "\n```"
+        if current and len(candidate) > 1900:
+            rendered.append(prefix + "\n".join(current) + "\n```")
+            current = [line]
+        else:
+            current.append(line)
+    if current:
+        rendered.append(prefix + "\n".join(current) + "\n```")
+    return rendered
 
 
 def roster_header(team, rows_key="names"):
@@ -4429,7 +4492,10 @@ def persistent_roster_chunks(
         ]
     if not teams:
         teams = keeper_team_rosters(snapshot)
-    return compact_roster_messages(teams, gs.display_name)
+    chunks = compact_roster_messages(teams, gs.display_name)
+    if normalize_platform_label(bf.platform) == "PC" and bflist_server:
+        chunks = append_special_roles(chunks, bflist_special_roles(bflist_server))
+    return chunks
 
 
 def roster_chunks_with_last_updated(chunks: list[str], updated_unix: int) -> list[str]:
@@ -7604,6 +7670,7 @@ async def status_server(interaction: discord.Interaction, server: str, players: 
                 if bflist:
                     rich = bflist_team_rosters(bflist, snapshot)
                     chunks = wide_scoreboard_messages(rich, display_name) if layout == "wide" else mobile_scoreboard_messages(rich, display_name)
+                    chunks = append_special_roles(chunks, bflist_special_roles(bflist))
             if not chunks:
                 chunks = compact_roster_messages(keeper_team_rosters(snapshot), display_name)
             await send_clean_chunks(interaction, chunks)
@@ -11129,6 +11196,7 @@ async def on_message(message: discord.Message):
             snapshot = FRESH_SERVER_CACHE.get(bf.server_guid) or await get_keeper_snapshot_authoritative(bf.server_guid)
             if players:
                 teams = None
+                bflist = None
                 if normalize_platform_label(bf.platform) == "PC":
                     bflist = await asyncio.to_thread(get_bflist_server_cached, bf.server_guid, snapshot)
                     if bflist:
@@ -11143,7 +11211,10 @@ async def on_message(message: discord.Message):
                             })
                 if not teams:
                     teams = keeper_team_rosters(snapshot)
-                for chunk in compact_roster_messages(teams, gs.display_name):
+                chunks = compact_roster_messages(teams, gs.display_name)
+                if normalize_platform_label(bf.platform) == "PC" and bflist:
+                    chunks = append_special_roles(chunks, bflist_special_roles(bflist))
+                for chunk in chunks:
                     await message.channel.send(chunk)
             else:
                 marker = " (default)" if gs.is_default else ""

@@ -4,6 +4,17 @@ All notable changes to BF4 Server Watcher are recorded here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses semantic versioning-style `v1.x.x` release numbers.
 
+## [v3.2.4] - 2026-11-30
+
+- Display explicitly classified BFLIST spectators (`type=1`) and commanders (`type=2`) below active teams for PC servers in the persistent Discord player list, `!status <server> players`, and `/status server` (Mobile/Wide).
+- Preserve active team counts, console paths, existing BFLIST polling/cache, and Keeper fallback. Never infer spectators from score or team assignment.
+- Sort and deduplicate special-role names, sanitize names for Discord code fences, and split messages within 1,900 characters.
+- Added role extraction and Discord formatting regression tests. No schema migration.
+
+## [v3.2.3] - 2026-11 (code already deployed)
+
+- Existing production v3.2.3 includes geographic enrichment/worker support and Battlelog HTML missing-page classification. This historical entry is summarized from the existing code and recent commits rather than reconstructed as a release audit.
+
 ## [v3.2.2] - 2026-10-30
 
 - Added daily GameTools console server discovery for PlayStation (`ps4` → `PS4/5`) and Xbox (`xboxone` → `XBox`) to the Discord-leader-owned 09:30 HST discovery loop.
